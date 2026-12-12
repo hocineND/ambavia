@@ -1,0 +1,13 @@
+[package]
+name = "novacalc-cas-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.93"
+
+# Isolated workspace: do not change NovaCalc's production lockfile yet.
+[workspace]
+
+[dependencies]
+symplex = "=0.35.0"
+parse = { path = "../../parse" }
