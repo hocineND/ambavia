@@ -136,6 +136,7 @@ pub struct GraphPaper {
     hovered: DragTarget,
     geometry: Vec<Geometry>,
     vm_vars: vm::Vars,
+    degree_mode: bool,
 
     graph_texture: wgpu::Texture,
     depth_texture: wgpu::Texture,
@@ -554,6 +555,7 @@ impl GraphPaper {
             hovered: DragTarget::GraphPaper,
             geometry: vec![],
             vm_vars: Default::default(),
+            degree_mode: false,
 
             graph_texture,
             depth_texture,
@@ -568,6 +570,10 @@ impl GraphPaper {
             segments_capacity,
             segments_buffer,
         }
+    }
+
+    pub fn set_degree_mode(&mut self, degree_mode: bool) {
+        self.degree_mode = degree_mode;
     }
 
     pub fn set_geometry(&mut self, geometry: Vec<Geometry>, vm_vars: vm::Vars) {
@@ -1109,6 +1115,7 @@ impl GraphPaper {
                     instructions,
                 } => {
                     let mut vm = Vm::new(instructions, std::mem::take(&mut self.vm_vars), []);
+                    vm.degree_mode = self.degree_mode;
                     let math_per_pixel = vp_size / physical.size;
 
                     let buffer = 0.5 * ctx.scale_factor * *original_width as f64 * math_per_pixel;
