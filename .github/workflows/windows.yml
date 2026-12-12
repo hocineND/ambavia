@@ -1,0 +1,182 @@
+name: NovaCalc Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build type
+        required: true
+        default: validation
+        type: choice
+        options:
+          - validation
+          - dev-release
+          - stable-release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novacalc-${{ github.ref }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Check release branch
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          if ($env:MODE -eq 'dev-release' -and $env:GITHUB_REF -ne 'refs/heads/dev') { throw 'Development releases must run on dev.' }
+          if ($env:MODE -eq 'stable-release' -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Stable releases must run on main.' }
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Protect unreleased upstream branch
+        if: inputs.mode == 'stable-release'
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path ui/src/main.rs -Pattern 'NovaCalc' -Quiet)) { throw 'Merge the NovaCalc development code into main before publishing a stable release.' }
+
+      - name: Install Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: novacalc-windows-${{ inputs.mode == 'validation' && 'debug' || 'release' }}
+          cache-on-failure: true
+
+      - name: Validate workspace
+        if: inputs.mode == 'validation'
+        run: cargo test --workspace --locked
+
+      - name: Determine release version
+        id: version
+        if: inputs.mode != 'validation'
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = $metadata.packages | Where-Object name -eq 'ui'
+          if (-not $package) { throw 'UI package not found.' }
+          $base = [version]$package.version
+          $version = "$($base.Major).$($base.Minor).$env:GITHUB_RUN_NUMBER"
+          $tag = "v$version"
+          if ($env:MODE -eq 'dev-release') { $tag += "-dev.$env:GITHUB_RUN_ATTEMPT" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+      - name: Test release profile
+        if: inputs.mode != 'validation'
+        run: cargo test --workspace --release --locked
+
+      - name: Compile Windows application
+        if: inputs.mode != 'validation'
+        run: cargo build --package ui --release --locked
+
+      - name: Package Windows installer
+        if: inputs.mode != 'validation'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path target/release/ui.exe)) { throw 'Expected target/release/ui.exe was not produced.' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/ui.exe dist/NovaCalc.exe
+          Copy-Item LICENSE dist/LICENSE.txt
+          @'
+          [Setup]
+          AppId=NovaCalc.Desktop
+          AppName=NovaCalc
+          AppVersion={#AppVersion}
+          DefaultDirName={localappdata}\Programs\NovaCalc
+          DefaultGroupName=NovaCalc
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          OutputDir=dist
+          OutputBaseFilename=NovaCalc-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          UninstallDisplayIcon={app}\NovaCalc.exe
+          LicenseFile=LICENSE
+
+          [Files]
+          Source: "dist\NovaCalc.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+
+          [Icons]
+          Name: "{group}\NovaCalc"; Filename: "{app}\NovaCalc.exe"
+
+          [Run]
+          Filename: "{app}\NovaCalc.exe"; Description: "Launch NovaCalc"; Flags: nowait postinstall skipifsilent
+          '@ | Set-Content -Path novacalc-release.iss -Encoding utf8
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source }
+          & $iscc "/DAppVersion=$env:APP_VERSION" novacalc-release.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path dist/NovaCalc-Setup.exe)) { throw 'Installer not produced.' }
+          $files = @('NovaCalc-Setup.exe','NovaCalc.exe','LICENSE.txt')
+          $files | ForEach-Object {
+            $hash = (Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $_"
+          } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Upload Windows build
+        if: inputs.mode != 'validation'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaCalc-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: inputs.mode != 'validation'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NovaCalc-Windows-x64
+          path: dist
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$MODE" == "dev-release" ]]; then
+            args+=(--prerelease --latest=false)
+          else
+            args+=(--latest)
+          fi
+          gh release create "$TAG" dist/NovaCalc-Setup.exe dist/NovaCalc.exe dist/LICENSE.txt dist/SHA256SUMS.txt \
+            --repo "$REPO" --target "$GITHUB_SHA" --title "NovaCalc $TAG" --generate-notes "${args[@]}"
