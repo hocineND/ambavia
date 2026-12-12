@@ -358,6 +358,7 @@ pub type Vars = TiVec<VarIndex, Value>;
 pub struct Vm<'a, 'i> {
     pub program: &'i [Instruction],
     pub pc: usize,
+    pub degree_mode: bool,
     pub stack: Vec<Value>,
     pub vars: Vars,
     pub names: Option<&'a TiSlice<VarIndex, String>>,
@@ -391,6 +392,14 @@ impl<'a, 'i> Vm<'a, 'i> {
             vars,
             ..Default::default()
         }
+    }
+
+    fn angle_in(&self, x: f64) -> f64 {
+        if self.degree_mode { x.to_radians() } else { x }
+    }
+
+    fn angle_out(&self, x: f64) -> f64 {
+        if self.degree_mode { x.to_degrees() } else { x }
     }
 
     pub fn set_names(&mut self, names: &'a TiSlice<VarIndex, String>) {
@@ -771,27 +780,27 @@ impl<'a, 'i> Vm<'a, 'i> {
                 Instruction::Erf => todo!(),
                 Instruction::Sin => {
                     let a = self.pop().number();
-                    self.push(a.sin());
+                    self.push(self.angle_in(a).sin());
                 }
                 Instruction::Cos => {
                     let a = self.pop().number();
-                    self.push(a.cos());
+                    self.push(self.angle_in(a).cos());
                 }
                 Instruction::Tan => {
                     let a = self.pop().number();
-                    self.push(a.tan());
+                    self.push(self.angle_in(a).tan());
                 }
                 Instruction::Sec => {
                     let a = self.pop().number();
-                    self.push(1.0 / a.cos());
+                    self.push(1.0 / self.angle_in(a).cos());
                 }
                 Instruction::Csc => {
                     let a = self.pop().number();
-                    self.push(1.0 / a.sin());
+                    self.push(1.0 / self.angle_in(a).sin());
                 }
                 Instruction::Cot => {
                     let a = self.pop().number();
-                    self.push(1.0 / a.tan());
+                    self.push(1.0 / self.angle_in(a).tan());
                 }
                 Instruction::Sinh => {
                     let a = self.pop().number();
@@ -819,32 +828,32 @@ impl<'a, 'i> Vm<'a, 'i> {
                 }
                 Instruction::Asin => {
                     let a = self.pop().number();
-                    self.push(a.asin());
+                    self.push(self.angle_out(a.asin()));
                 }
                 Instruction::Acos => {
                     let a = self.pop().number();
-                    self.push(a.acos());
+                    self.push(self.angle_out(a.acos()));
                 }
                 Instruction::Atan => {
                     let a = self.pop().number();
-                    self.push(a.atan());
+                    self.push(self.angle_out(a.atan()));
                 }
                 Instruction::Atan2 => {
                     let b = self.pop().number();
                     let a = self.pop().number();
-                    self.push(a.atan2(b));
+                    self.push(self.angle_out(a.atan2(b)));
                 }
                 Instruction::Asec => {
                     let a = self.pop().number();
-                    self.push((1.0 / a).acos());
+                    self.push(self.angle_out((1.0 / a).acos()));
                 }
                 Instruction::Acsc => {
                     let a = self.pop().number();
-                    self.push((1.0 / a).asin());
+                    self.push(self.angle_out((1.0 / a).asin()));
                 }
                 Instruction::Acot => {
                     let a = self.pop().number();
-                    self.push((1.0 / a).atan());
+                    self.push(self.angle_out((1.0 / a).atan()));
                 }
                 Instruction::Asinh => {
                     let a = self.pop().number();
@@ -1756,5 +1765,18 @@ impl<'a, 'i> Vm<'a, 'i> {
             }
             println!();
         }
+    }
+}
+
+#[cfg(test)]
+mod angle_mode_tests {
+    use super::*;
+    #[test]
+    fn angle_conversion() {
+        let mut vm = Vm::default();
+        assert_eq!(vm.angle_in(90.0),90.0);
+        vm.degree_mode = true;
+        assert!((vm.angle_in(90.0)-std::f64::consts::FRAC_PI_2).abs()<1e-12);
+        assert!((vm.angle_out(std::f64::consts::PI)-180.0).abs()<1e-12);
     }
 }
