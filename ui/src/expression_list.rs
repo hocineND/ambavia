@@ -1872,6 +1872,12 @@ fn exact_fraction(expr: &ast::Expression) -> Option<(i128, i128)> {
         ast::Expression::Number(x) if x.is_finite() && x.fract() == 0.0 && x.abs() < 1_000_000_000_000.0 => Some((*x as i128, 1)),
         ast::Expression::Op { operation, args } => match (operation, args.as_slice()) {
             (Neg, [a]) => { let (n,d) = exact_fraction(a)?; Some((n.checked_neg()?,d)) }
+            (Sqrt, [a]) => {
+                let (n,d) = exact_fraction(a)?;
+                if n < 0 { return None; }
+                let (p,q) = (n.isqrt(), d.isqrt());
+                if p*p == n && q*q == d { reduce(p,q) } else { None }
+            }
             (Add | Sub | Mul | Dot | Cross | Div | Pow, [a,b]) => {
                 let (n,d) = exact_fraction(a)?;
                 let (p,q) = exact_fraction(b)?;
@@ -1923,6 +1929,7 @@ fn exact_literal_nodes<'a>(input: &[latex_tree::Node<'a>]) -> Option<Vec<latex_t
         }
         out.push(match &input[i] {
             Frac { num, den } => Frac { num: exact_literal_nodes(num)?, den: exact_literal_nodes(den)? },
+            Sqrt { root: None, arg } => Sqrt { root: None, arg: exact_literal_nodes(arg)? },
             DelimitedGroup { left, right, inner } => DelimitedGroup { left: *left, right: *right, inner: exact_literal_nodes(inner)? },
             SubSup { sub: None, sup: Some(sup) } => SubSup { sub: None, sup: Some(exact_literal_nodes(sup)?) },
             Char(c) if matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | ' ') => Char(*c),
@@ -1937,6 +1944,42 @@ fn exact_literal_nodes<'a>(input: &[latex_tree::Node<'a>]) -> Option<Vec<latex_t
 fn exact_from_input(input: &[latex_tree::Node]) -> Option<(i128, i128)> {
     let normalized = exact_literal_nodes(input)?;
     exact_fraction(&parse_standalone_expression(&normalized).ok()?)
+}
+
+// Simplify a standalone square root of an exact nonnegative rational.
+// Bound trial division to at most one million candidates.
+fn simplified_radical(input: &[latex_tree::Node]) -> Option<(i128,i128,i128)> {
+    let [latex_tree::Node::Sqrt { root: None, arg }] = input else { return None; };
+    let (n,d) = exact_from_input(arg)?;
+    if n <= 0 { return None; }
+    let mut rad = n.checked_mul(d)?;
+    if rad > 1_000_000_000_000 { return None; }
+    let mut outside = 1_i128;
+    let mut factor = 2_i128;
+    while factor * factor <= rad {
+        let square = factor * factor;
+        while rad % square == 0 {
+            outside *= factor;
+            rad /= square;
+        }
+        factor += if factor == 2 { 1 } else { 2 };
+    }
+    let (mut a,mut b) = (outside,d);
+    while b != 0 { (a,b) = (b,a%b); }
+    Some((outside/a,rad,d/a))
+}
+
+fn append_radical(nodes: &mut Vec<latex_tree::Node>, coefficient: i128, radicand: i128, denominator: i128) {
+    use latex_tree::Node::{self, Char as C};
+    if radicand == 1 {
+        append_exact_fraction(nodes,coefficient,denominator);
+        return;
+    }
+    let mut numerator = Vec::new();
+    if coefficient != 1 { numerator.extend(coefficient.to_string().chars().map(C)); }
+    numerator.push(Node::Sqrt { root: None, arg: radicand.to_string().chars().map(C).collect() });
+    if denominator == 1 { nodes.extend(numerator); }
+    else { nodes.push(Node::Frac { num: numerator, den: denominator.to_string().chars().map(C).collect() }); }
 }
 
 fn append_exact_fraction(nodes: &mut Vec<latex_tree::Node>, n: i128, d: i128) {
@@ -1968,6 +2011,16 @@ mod exact_fraction_tests {
         assert_eq!(eval(".5"), Some((1,2)));
         assert_eq!(eval("2.50/0.4"), Some((25,4)));
         assert_eq!(eval("1.00000000000000001"), None);
+    }
+    #[test]
+    fn square_roots() {
+        let root = |s: &str| simplified_radical(&parse_latex(s).unwrap());
+        assert_eq!(root(r"\sqrt{72}"), Some((6,2,1)));
+        assert_eq!(root(r"\sqrt{\frac{8}{9}}"), Some((2,2,3)));
+        assert_eq!(root(r"\sqrt{\frac{1}{2}}"), Some((1,2,2)));
+        assert_eq!(root(r"\sqrt{-4}"), None);
+        let latex = parse_latex(r"2+\sqrt{\frac{9}{4}}").unwrap();
+        assert_eq!(exact_from_input(&latex), Some((7,2)));
     }
     #[test]
     fn rational_arithmetic() {
@@ -5736,6 +5789,11 @@ impl ExpressionList {
                                             };
                                             if let Some((n,d)) = exact.filter(|_| self.exact_results) {
                                                 append_exact_fraction(&mut nodes,n,d);
+                                            } else if self.exact_results
+                                                && matches!(&expression.ast, Some(Ok(ast::Statement::Expression(_))))
+                                                && let Some((c,r,d)) = simplified_radical(&expression.field.to_latex())
+                                            {
+                                                append_radical(&mut nodes,c,r,d);
                                             } else {
                                                 number_to_latex(&mut nodes,value);
                                             }
