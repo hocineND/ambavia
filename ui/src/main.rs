@@ -366,12 +366,17 @@ const MIN_EXPRESSION_LIST_WIDTH: f64 = 320.0;
 
 // Native adaptive keypad. Keep the worksheet as the single source of input.
 type PadKey = (&'static str, &'static str, Option<math_field::NodeField>);
-fn keypad_keys(algebra: bool) -> Vec<PadKey> {
+fn keypad_keys(algebra: bool, second: bool) -> Vec<PadKey> {
     use math_field::NodeField::*;
     let mut keys = if algebra {
         vec![
             ("x","x",None), ("y","y",None), ("z","z",None), ("a","a",None), ("b","b",None),
             ("x^2","^{2}",None), ("x^n","^{}",Some(ScriptUpper)), ("sqrt",r"\sqrt{}",Some(RadicalArg)), ("frac",r"\frac{}{}",Some(FracNum)), ("=", "=",None),
+        ]
+    } else if second {
+        vec![
+            ("arcsin",r"\arcsin",None), ("arccos",r"\arccos",None), ("arctan",r"\arctan",None), ("10^x","10^{}",Some(ScriptUpper)), ("e^x","e^{}",Some(ScriptUpper)),
+            ("x^3","^{3}",None), ("x^-1","^{-1}",None), ("cbrt",r"\sqrt[3]{}",Some(RadicalArg)), ("abs",r"\left|\right|",Some(BracketInner)), ("e","e",None),
         ]
     } else {
         vec![
@@ -404,6 +409,7 @@ struct MainThing {
     graph_visible: bool,
     keypad_visible: bool,
     algebra_keypad: bool,
+    second_keypad: bool,
     keypad_pressed: Option<usize>,
     raw_resizer_size: f64,
     clamped_resizer_size: f64,
@@ -419,6 +425,7 @@ impl MainThing {
             graph_visible: false,
             keypad_visible: true,
             algebra_keypad: false,
+            second_keypad: false,
             keypad_pressed: None,
             raw_resizer_size: f64::NAN,
             clamped_resizer_size: 0.0,
@@ -444,9 +451,9 @@ impl MainThing {
         let mut response = Response::default();
         let (header, workspace, pad) = self.panels(bounds);
         let hit = if header.contains(ctx.cursor) {
-            (0..4).find(|&i| pad_button(header,i,4,1).contains(ctx.cursor))
+            (0..5).find(|&i| pad_button(header,i,5,1).contains(ctx.cursor))
         } else if pad.contains(ctx.cursor) {
-            (0..30).find(|&i| pad_button(pad,i,5,6).contains(ctx.cursor)).map(|i| i + 4)
+            (0..30).find(|&i| pad_button(pad,i,5,6).contains(ctx.cursor)).map(|i| i + 5)
         } else { None };
         if let Event::MouseInput(ElementState::Pressed, MouseButton::Left) = event
             && (header.contains(ctx.cursor) || pad.contains(ctx.cursor))
@@ -463,11 +470,12 @@ impl MainThing {
                 match pressed {
                     0 => { self.graph_visible = !self.graph_visible; self.dragging = None; }
                     1 => self.keypad_visible = !self.keypad_visible,
-                    2 => self.algebra_keypad = !self.algebra_keypad,
+                    2 => { self.algebra_keypad = !self.algebra_keypad; self.second_keypad = false; },
                     3 => self.expression_list.toggle_exact_results(),
+                    4 => { self.second_keypad = !self.second_keypad; self.algebra_keypad = false; },
                     i => {
-                        let keys = keypad_keys(self.algebra_keypad);
-                        let (_, action, enter) = &keys[i - 4];
+                        let keys = keypad_keys(self.algebra_keypad, self.second_keypad);
+                        let (_, action, enter) = &keys[i - 5];
                         self.expression_list.keypad_action(action, enter.clone());
                     }
                 }
@@ -670,12 +678,13 @@ impl MainThing {
             if self.keypad_visible { "Hide keys" } else { "Show keys" },
             if self.algebra_keypad { "Algebra" } else { "Scientific" },
             if self.expression_list.exact_results() { "Exact" } else { "Decimal" },
+            if self.second_keypad { "2nd ON" } else { "2nd" },
         ].into_iter().enumerate() {
-            draw_pad_button(ctx, pad_button(header,i,4,1), label, self.keypad_pressed == Some(i), draw_quad);
+            draw_pad_button(ctx, pad_button(header,i,5,1), label, self.keypad_pressed == Some(i), draw_quad);
         }
         if !pad.is_empty() {
-            for (i,(label,_,_)) in keypad_keys(self.algebra_keypad).into_iter().enumerate() {
-                draw_pad_button(ctx, pad_button(pad,i,5,6), label, self.keypad_pressed == Some(i+4), draw_quad);
+            for (i,(label,_,_)) in keypad_keys(self.algebra_keypad, self.second_keypad).into_iter().enumerate() {
+                draw_pad_button(ctx, pad_button(pad,i,5,6), label, self.keypad_pressed == Some(i+5), draw_quad);
             }
         }
         self.expression_list.render_popup(ctx, left, draw_quad);
