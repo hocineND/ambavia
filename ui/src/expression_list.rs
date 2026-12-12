@@ -3861,6 +3861,7 @@ struct Expression {
     parametric_domain: ParametricDomain,
     style: ExpressionStyle,
     ast: Option<Result<parse::ast::Statement, String>>,
+    scalar_answer: Option<String>,
     output: Output,
     style_gutter: StyleGutter,
     delete_button: Button,
@@ -3909,6 +3910,7 @@ impl Expression {
             },
             style: Default::default(),
             ast: None,
+            scalar_answer: None,
             output: Default::default(),
             style_gutter: StyleGutter {
                 toggle_button: Default::default(),
@@ -4359,6 +4361,7 @@ pub struct ExpressionList {
     expressions: TiVec<ExpressionId, Expression>,
     expressions_changed: bool,
     exact_results: bool,
+    degree_mode: bool,
     redraw_geometry: bool,
     dragged_expression: Option<(ClickDragTracker, ExpressionId, f64)>,
     next_id: u64,
@@ -4617,6 +4620,7 @@ impl ExpressionList {
             expressions,
             expressions_changed: true,
             exact_results: true,
+            degree_mode: false,
             redraw_geometry: true,
             dragged_expression: None,
             next_id,
@@ -4633,6 +4637,13 @@ impl ExpressionList {
 
     pub fn exact_results(&self) -> bool { self.exact_results }
 
+    pub fn degree_mode(&self) -> bool { self.degree_mode }
+
+    pub fn toggle_degree_mode(&mut self) {
+        self.degree_mode = !self.degree_mode;
+        self.expressions_changed = true;
+    }
+
     pub fn keypad_action(&mut self, action: &str, enter: Option<crate::math_field::NodeField>) {
         let focused = self.expressions.iter_enumerated()
             .find_map(|(i,e)| (e.field.has_focus() || e.slider.fake_field.has_focus()).then_some(i));
@@ -4644,6 +4655,14 @@ impl ExpressionList {
         if focused.is_none() {
             for e in self.expressions.iter_mut() { e.unfocus(); }
         }
+        let answer = if action == "Ans" {
+            self.expressions.iter_enumerated()
+                .filter(|(i,_)| *i < target)
+                .filter_map(|(_,e)| e.scalar_answer.as_ref())
+                .last().map(|s| format!(r"\left({s}\right)"))
+        } else { None };
+        if action == "Ans" && answer.is_none() { return; }
+        let action = answer.as_deref().unwrap_or(action);
         let e = &mut self.expressions[target];
         match action {
             "EXE" => {
@@ -5326,6 +5345,7 @@ impl ExpressionList {
                                 pseed("color latex"),
                             ),
                         });
+                        e.scalar_answer = None;
                         let ast = match &e.ast {
                             Some(Ok(ast)) => ast,
                             Some(Err(err)) => {
@@ -5443,6 +5463,7 @@ impl ExpressionList {
                             vm::Value::Number(value);
                     }
 
+                    vm.degree_mode = self.degree_mode;
                     vm.run(false);
 
                     'results_loop: for (ei, r) in analysis.results.into_iter_enumerated() {
@@ -5787,13 +5808,22 @@ impl ExpressionList {
                                                 Some(Ok(ast::Statement::Expression(_))) => exact_from_input(&expression.field.to_latex()),
                                                 _ => None,
                                             };
-                                            if let Some((n,d)) = exact.filter(|_| self.exact_results) {
-                                                append_exact_fraction(&mut nodes,n,d);
-                                            } else if self.exact_results
-                                                && matches!(&expression.ast, Some(Ok(ast::Statement::Expression(_))))
-                                                && let Some((c,r,d)) = simplified_radical(&expression.field.to_latex())
-                                            {
-                                                append_radical(&mut nodes,c,r,d);
+                                            let mut answer_nodes = Vec::new();
+                                            let radical = if exact.is_none() && matches!(&expression.ast, Some(Ok(ast::Statement::Expression(_)))) {
+                                                simplified_radical(&expression.field.to_latex())
+                                            } else { None };
+                                            if let Some((n,d)) = exact {
+                                                append_exact_fraction(&mut answer_nodes,n,d);
+                                            } else if let Some((c,r,d)) = radical {
+                                                append_radical(&mut answer_nodes,c,r,d);
+                                            } else {
+                                                number_to_latex(&mut answer_nodes,value);
+                                            }
+                                            if value.is_finite() || exact.is_some() || radical.is_some() {
+                                                expression.scalar_answer = Some(answer_nodes.as_slice().to_string());
+                                            }
+                                            if self.exact_results {
+                                                nodes.extend(answer_nodes);
                                             } else {
                                                 number_to_latex(&mut nodes,value);
                                             }
