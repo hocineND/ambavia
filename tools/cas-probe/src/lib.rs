@@ -20,7 +20,24 @@ fn infix(nodes: &[Node<'_>]) -> Result<String, String> {
     for node in nodes {
         match node {
             Node::Char(c) if c.is_ascii_digit() || matches!(c, 'x' | 'y' | 'z' | 'e' | '.' | '+' | '-' | '*' | '/' | '(' | ')' | ' ') => result.push(*c),
-            Node::CtrlSeq("pi") => result.push_str("pi"),
+            Node::CtrlSeq("pi") => result.push_str(" pi "),
+            Node::CtrlSeq(name @ ("sin" | "cos" | "tan" | "ln" | "exp")) => {
+                result.push(' ');
+                result.push_str(name);
+                result.push(' ');
+            }
+            Node::Operatorname(chars) => {
+                let name: String = chars.iter().map(|n| match n {
+                    Node::Char(c) => Ok(*c),
+                    _ => Err("Invalid function name".to_string()),
+                }).collect::<Result<_,_>>()?;
+                if !matches!(name.as_str(), "sin" | "cos" | "tan" | "ln" | "exp") {
+                    return Err(format!("Unsupported function: {name}"));
+                }
+                result.push(' ');
+                result.push_str(&name);
+                result.push(' ');
+            }
             Node::CtrlSeq("times" | "cdot") => result.push('*'),
             Node::CtrlSeq("div") => result.push('/'),
             Node::DelimitedGroup { left: Bracket::Paren, right: Bracket::Paren, inner } => {
@@ -43,20 +60,43 @@ fn infix(nodes: &[Node<'_>]) -> Result<String, String> {
 }
 
 pub fn calculate(latex: &str, operation: Operation) -> Result<Vec<String>, String> {
+    calculate_with_variable(latex, operation, "x")
+}
+
+/// Solve a single equation or transform an expression, with an explicit variable.
+/// Symbolic trigonometric functions use radians.
+pub fn calculate_with_variable(latex: &str, operation: Operation, variable: &str) -> Result<Vec<String>, String> {
+    if !matches!(variable, "x" | "y" | "z") {
+        return Err("Choose x, y or z".into());
+    }
+    if latex.len() > 4096 {
+        return Err("Expression exceeds probe input limit".into());
+    }
     let nodes = ::parse::latex_parser::parse_latex(latex).map_err(|e| format!("{e:?}"))?;
     let ctx = Context::new();
-    let x = ctx.symbol("x");
-    let expr = ctx.parse_implicit(&infix(&nodes)?).map_err(|e| format!("{e:?}"))?;
+    let x = ctx.symbol(variable);
+    let sides: Vec<_> = nodes.split(|n| matches!(n, Node::Char('='))).collect();
+    let parse_side = |side: &[Node<'_>]| ctx.parse_implicit(&infix(side)?).map_err(|e| format!("{e:?}"));
+    let expr = match sides.as_slice() {
+        [one] => parse_side(one)?,
+        [left,right] if matches!(operation, Operation::SolveX) => parse_side(left)? - parse_side(right)?,
+        _ => return Err("Only Solve supports a single equality".into()),
+    };
     let outputs = match operation {
         Operation::Simplify => vec![expr.simplify()],
         Operation::Expand => vec![expr.expand()],
         Operation::FactorX => vec![expr.factor(&x)],
         Operation::DifferentiateX => vec![expr.diff(&x)],
         Operation::IntegrateX => vec![expr.try_integrate(&x).map_err(|e| format!("{e:?}"))?],
-        // Input is the polynomial or expression equal to zero.
+        // Both explicit equations and expressions implicitly equal to zero are supported.
         Operation::SolveX => expr.solve(&x).map_err(|e| format!("{e:?}"))?,
     };
-    Ok(outputs.iter().map(|e| e.to_latex()).collect())
+    let rendered: Vec<String> = outputs.iter().map(|e| e.to_latex()).collect();
+    for latex in &rendered {
+        ::parse::latex_parser::parse_latex(latex)
+            .map_err(|e| format!("CAS result not supported by native LaTeX parser: {e:?}"))?;
+    }
+    Ok(rendered)
 }
 
 #[cfg(test)]
@@ -75,6 +115,27 @@ mod tests {
         let mut roots = calculate("x^{2}-5*x+6", Operation::SolveX).unwrap();
         roots.sort();
         assert_eq!(roots, vec!["2", "3"]);
+    }
+
+    #[test]
+    fn explicit_equations_and_variable() {
+        let mut roots = calculate("x^{2}=5*x-6", Operation::SolveX).unwrap();
+        roots.sort();
+        assert_eq!(roots, vec!["2", "3"]);
+        assert_eq!(calculate_with_variable("3*y=9", Operation::SolveX, "y").unwrap(), vec!["3"]);
+        assert!(calculate("x=2=3", Operation::SolveX).is_err());
+        assert!(calculate("x=2", Operation::Expand).is_err());
+        assert!(calculate_with_variable("x+1", Operation::Simplify, "bad").is_err());
+    }
+
+    #[test]
+    fn native_trigonometry() {
+        let ctx = Context::new();
+        for input in [r"\sin\left(\frac{\pi}{6}\right)", r"\operatorname{sin}\left(\frac{\pi}{6}\right)"] {
+            let nodes = ::parse::latex_parser::parse_latex(input).unwrap();
+            let expr = ctx.parse_implicit(&infix(&nodes).unwrap()).unwrap();
+            assert_eq!(expr.simplify(), ctx.rational(1,2));
+        }
     }
 
     #[test]
