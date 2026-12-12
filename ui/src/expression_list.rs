@@ -1872,13 +1872,13 @@ fn exact_fraction(expr: &ast::Expression) -> Option<(i128, i128)> {
         ast::Expression::Number(x) if x.is_finite() && x.fract() == 0.0 && x.abs() < 1_000_000_000_000.0 => Some((*x as i128, 1)),
         ast::Expression::Op { operation, args } => match (operation, args.as_slice()) {
             (Neg, [a]) => { let (n,d) = exact_fraction(a)?; Some((n.checked_neg()?,d)) }
-            (Add | Sub | Mul | Div | Pow, [a,b]) => {
+            (Add | Sub | Mul | Dot | Cross | Div | Pow, [a,b]) => {
                 let (n,d) = exact_fraction(a)?;
                 let (p,q) = exact_fraction(b)?;
                 match operation {
                     Add => reduce(n.checked_mul(q)?.checked_add(p.checked_mul(d)?)?, d.checked_mul(q)?),
                     Sub => reduce(n.checked_mul(q)?.checked_sub(p.checked_mul(d)?)?, d.checked_mul(q)?),
-                    Mul => reduce(n.checked_mul(p)?, d.checked_mul(q)?),
+                    Mul | Dot | Cross => reduce(n.checked_mul(p)?, d.checked_mul(q)?),
                     Div => reduce(n.checked_mul(q)?, d.checked_mul(p)?),
                     Pow if q == 1 && (-32..=32).contains(&p) && !(n == 0 && p <= 0) => {
                         let exp = p.unsigned_abs() as u32;
@@ -1892,6 +1892,51 @@ fn exact_fraction(expr: &ast::Expression) -> Option<(i128, i128)> {
         },
         _ => None,
     }
+}
+
+// Normalize literal tokens before parsing so decimal spelling is never lost to f64.
+fn exact_literal_nodes<'a>(input: &[latex_tree::Node<'a>]) -> Option<Vec<latex_tree::Node<'a>>> {
+    use latex_tree::Node::*;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < input.len() {
+        if matches!(input[i], Char(c) if c.is_ascii_digit() || c == '.') {
+            let start = i;
+            while i < input.len() && matches!(input[i], Char(c) if c.is_ascii_digit() || c == '.') {
+                i += 1;
+            }
+            let literal: String = input[start..i].iter().filter_map(|n| match n { Char(c) => Some(*c), _ => None }).collect();
+            let digits: String = literal.chars().filter(|c| *c != '.').collect();
+            if digits.is_empty() || digits.len() > 11 || literal.matches('.').count() > 1 { return None; }
+            if let Some((_, fractional)) = literal.split_once('.') {
+                let numerator: i128 = digits.parse().ok()?;
+                let denominator = 10_i128.checked_pow(fractional.len() as u32)?;
+                if denominator >= 1_000_000_000_000 { return None; }
+                out.push(Frac {
+                    num: numerator.to_string().chars().map(Char).collect(),
+                    den: denominator.to_string().chars().map(Char).collect(),
+                });
+            } else {
+                out.extend(input[start..i].iter().cloned());
+            }
+            continue;
+        }
+        out.push(match &input[i] {
+            Frac { num, den } => Frac { num: exact_literal_nodes(num)?, den: exact_literal_nodes(den)? },
+            DelimitedGroup { left, right, inner } => DelimitedGroup { left: *left, right: *right, inner: exact_literal_nodes(inner)? },
+            SubSup { sub: None, sup: Some(sup) } => SubSup { sub: None, sup: Some(exact_literal_nodes(sup)?) },
+            Char(c) if matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | ' ') => Char(*c),
+            CtrlSeq("times" | "cdot" | "div") => input[i].clone(),
+            _ => return None,
+        });
+        i += 1;
+    }
+    Some(out)
+}
+
+fn exact_from_input(input: &[latex_tree::Node]) -> Option<(i128, i128)> {
+    let normalized = exact_literal_nodes(input)?;
+    exact_fraction(&parse_standalone_expression(&normalized).ok()?)
 }
 
 fn append_exact_fraction(nodes: &mut Vec<latex_tree::Node>, n: i128, d: i128) {
@@ -1914,6 +1959,15 @@ mod exact_fraction_tests {
     fn n(x: f64) -> ast::Expression { ast::Expression::Number(x) }
     fn op(operation: OpName, a: ast::Expression, b: ast::Expression) -> ast::Expression {
         ast::Expression::Op { operation, args: vec![a,b] }
+    }
+    #[test]
+    fn exact_decimal_spelling() {
+        use latex_tree::Node::Char;
+        let eval = |s: &str| exact_from_input(&s.chars().map(Char).collect::<Vec<_>>());
+        assert_eq!(eval("0.1+0.2"), Some((3,10)));
+        assert_eq!(eval(".5"), Some((1,2)));
+        assert_eq!(eval("2.50/0.4"), Some((25,4)));
+        assert_eq!(eval("1.00000000000000001"), None);
     }
     #[test]
     fn rational_arithmetic() {
@@ -5630,7 +5684,7 @@ impl ExpressionList {
                                         Type::Number => {
                                             let value = vm.vars[v].clone().number();
                                             let exact = match &expression.ast {
-                                                Some(Ok(ast::Statement::Expression(expr))) => exact_fraction(expr),
+                                                Some(Ok(ast::Statement::Expression(_))) => exact_from_input(&expression.field.to_latex()),
                                                 _ => None,
                                             };
                                             if let Some((n,d)) = exact {
