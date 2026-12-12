@@ -1934,6 +1934,7 @@ fn exact_literal_nodes<'a>(input: &[latex_tree::Node<'a>]) -> Option<Vec<latex_t
             SubSup { sub: None, sup: Some(sup) } => SubSup { sub: None, sup: Some(exact_literal_nodes(sup)?) },
             Char(c) if matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | ' ') => Char(*c),
             CtrlSeq("times" | "cdot" | "div" | "pi" | "sin" | "cos" | "tan") => input[i].clone(),
+            Operatorname(name) if ["sin","cos","tan"].iter().any(|op| name.iter().eq(op.chars().map(Char).collect::<Vec<_>>().iter())) => input[i].clone(),
             _ => return None,
         });
         i += 1;
@@ -2124,6 +2125,7 @@ mod exact_fraction_tests {
         assert_eq!(eval(r"\frac{\pi}{3}+\frac{\pi}{6}",false),Some(r"\frac{\pi }{2}".into()));
         assert_eq!(eval(r"\sin(30)",false),None);
         assert_eq!(eval(r"\sin(31)",true),None);
+        assert_eq!(eval(r"\operatorname{sin}\left(30\right)",true),Some(r"\frac{1}{2}".into()));
     }
     #[test]
     fn rational_arithmetic() {
@@ -4465,6 +4467,7 @@ pub struct ExpressionList {
     expressions_changed: bool,
     exact_results: bool,
     degree_mode: bool,
+    stored_answer: Option<String>,
     redraw_geometry: bool,
     dragged_expression: Option<(ClickDragTracker, ExpressionId, f64)>,
     next_id: u64,
@@ -4724,6 +4727,7 @@ impl ExpressionList {
             expressions_changed: true,
             exact_results: true,
             degree_mode: false,
+            stored_answer: None,
             redraw_geometry: true,
             dragged_expression: None,
             next_id,
@@ -4742,6 +4746,8 @@ impl ExpressionList {
 
     pub fn degree_mode(&self) -> bool { self.degree_mode }
 
+    pub fn has_memory(&self) -> bool { self.stored_answer.is_some() }
+
     pub fn toggle_degree_mode(&mut self) {
         self.degree_mode = !self.degree_mode;
         self.expressions_changed = true;
@@ -4758,13 +4764,30 @@ impl ExpressionList {
         if focused.is_none() {
             for e in self.expressions.iter_mut() { e.unfocus(); }
         }
+        if action == "STO" {
+            // Prefer the active row's result; otherwise use the preceding scalar.
+            if let Some(value) = self.expressions.iter_enumerated()
+                .filter(|(i,_)| *i <= target)
+                .filter_map(|(_,e)| e.scalar_answer.as_ref())
+                .last().cloned()
+            {
+                self.stored_answer = Some(value);
+            }
+            return;
+        }
+        if action == "MC" {
+            self.stored_answer = None;
+            return;
+        }
         let answer = if action == "Ans" {
             self.expressions.iter_enumerated()
                 .filter(|(i,_)| *i < target)
                 .filter_map(|(_,e)| e.scalar_answer.as_ref())
                 .last().map(|s| format!(r"\left({s}\right)"))
+        } else if action == "MR" {
+            self.stored_answer.as_ref().map(|s| format!(r"\left({s}\right)"))
         } else { None };
-        if action == "Ans" && answer.is_none() { return; }
+        if matches!(action, "Ans" | "MR") && answer.is_none() { return; }
         let action = answer.as_deref().unwrap_or(action);
         let e = &mut self.expressions[target];
         match action {
