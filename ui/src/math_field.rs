@@ -2384,8 +2384,9 @@ impl MathField {
         let range = span.as_range();
         let start = range.start;
         self.tree.walk_mut(&path).splice(range, nodes.nodes);
-        if let Some(field) = enter.filter(|_| len == 1) {
-            path.push((start, field));
+        if let Some(field) = enter {
+            // Keypad templates with a prefix (10^x, e^x) end in the editable node.
+            path.push((start + len - 1, field));
             self.tree_updated((path, 0));
         } else {
             self.tree_updated((path, start + len));
