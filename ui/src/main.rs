@@ -390,6 +390,7 @@ fn keypad_keys(algebra: bool, second: bool) -> Vec<PadKey> {
         ("1","1",None), ("2","2",None), ("3","3",None), ("+","+",None), ("-","-",None),
         ("0","0",None), (".",".",None), ("(","(",None), (")",")",None), ("EXE","EXE",None),
         ("Ans","Ans",None), ("e","e",None), ("!","!",None), (",",",",None), ("=","=",None),
+        ("STO","STO",None), ("MR","MR",None), ("MC","MC",None), ("x","x",None), ("y","y",None),
     ]);
     keys
 }
@@ -440,7 +441,7 @@ impl MainThing {
     fn panels(&self, bounds: Bounds) -> (Bounds, Bounds, Bounds) {
         let header_height = bounds.size.y.min(38.0).max(0.0);
         let pad_height = if self.keypad_visible && !self.graph_visible && bounds.size.y >= 260.0 {
-            (bounds.size.y * 0.52).min(350.0)
+            (bounds.size.y * 0.55).min(400.0)
         } else { 0.0 };
         let header = Bounds { pos: bounds.pos, size: dvec2(bounds.size.x, header_height) };
         let workspace = Bounds { pos: bounds.pos + dvec2(0.0, header_height), size: dvec2(bounds.size.x, (bounds.size.y - header_height - pad_height).max(0.0)) };
@@ -454,7 +455,7 @@ impl MainThing {
         let hit = if header.contains(ctx.cursor) {
             (0..6).find(|&i| pad_button(header,i,6,1).contains(ctx.cursor))
         } else if pad.contains(ctx.cursor) {
-            (0..35).find(|&i| pad_button(pad,i,5,7).contains(ctx.cursor)).map(|i| i + 6)
+            (0..40).find(|&i| pad_button(pad,i,5,8).contains(ctx.cursor)).map(|i| i + 6)
         } else { None };
         if let Event::MouseInput(ElementState::Pressed, MouseButton::Left) = event
             && (header.contains(ctx.cursor) || pad.contains(ctx.cursor))
@@ -690,7 +691,7 @@ impl MainThing {
         }
         if !pad.is_empty() {
             for (i,(label,_,_)) in keypad_keys(self.algebra_keypad, self.second_keypad).into_iter().enumerate() {
-                draw_pad_button(ctx, pad_button(pad,i,5,7), label, self.keypad_pressed == Some(i+6), draw_quad);
+                draw_pad_button(ctx, pad_button(pad,i,5,8), label, self.keypad_pressed == Some(i+6) || (label == "MR" && self.expression_list.has_memory()), draw_quad);
             }
         }
         self.expression_list.render_popup(ctx, left, draw_quad);
