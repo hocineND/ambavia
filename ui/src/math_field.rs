@@ -2373,6 +2373,38 @@ impl MathField {
         (response, contents_changed)
     }
 
+    /// Insert native keypad input at the active mathematical selection.
+    pub fn keypad_insert(&mut self, latex: &str, enter: Option<NodeField>) -> bool {
+        let Ok(latex) = parse_latex(latex) else { return false; };
+        let nodes = Tree::from(&latex);
+        let len = nodes.len();
+        if len == 0 { return false; }
+        self.focus();
+        let Selection { mut path, span } = Selection::from(self.selection.as_ref().unwrap());
+        let range = span.as_range();
+        let start = range.start;
+        self.tree.walk_mut(&path).splice(range, nodes.nodes);
+        if let Some(field) = enter.filter(|_| len == 1) {
+            path.push((start, field));
+            self.tree_updated((path, 0));
+        } else {
+            self.tree_updated((path, start + len));
+        }
+        true
+    }
+
+    pub fn keypad_delete(&mut self) {
+        self.focus();
+        let Selection { path, span } = Selection::from(self.selection.as_ref().unwrap());
+        let mut range = span.as_range();
+        if range.is_empty() {
+            if range.start == 0 { return; }
+            range.start -= 1;
+        }
+        self.tree.walk_mut(&path).drain(range.clone());
+        self.tree_updated((path, range.start));
+    }
+
     pub fn to_latex(&self) -> latex_tree::Nodes<'static> {
         to_latex(&self.tree, true)
     }
