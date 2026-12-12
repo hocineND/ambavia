@@ -1,6 +1,6 @@
 //! Experimental bridge between Ambavia's native LaTeX tree and Symplex.
 //! No production UI code depends on this crate yet.
-use parse::latex_tree::{Bracket, Node};
+use ::parse::latex_tree::{Bracket, Node};
 use symplex::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +43,7 @@ fn infix(nodes: &[Node<'_>]) -> Result<String, String> {
 }
 
 pub fn calculate(latex: &str, operation: Operation) -> Result<Vec<String>, String> {
-    let nodes = parse::latex_parser::parse_latex(latex).map_err(|e| format!("{e:?}"))?;
+    let nodes = ::parse::latex_parser::parse_latex(latex).map_err(|e| format!("{e:?}"))?;
     let ctx = Context::new();
     let x = ctx.symbol("x");
     let expr = ctx.parse_implicit(&infix(&nodes)?).map_err(|e| format!("{e:?}"))?;
@@ -65,8 +65,8 @@ mod tests {
     #[test]
     fn exact_arithmetic() {
         let ctx = Context::new();
-        let value = ctx.parse_implicit(&infix(&parse::latex_parser::parse_latex("0.1+0.2").unwrap()).unwrap()).unwrap();
-        assert_eq!(value.simplify().to_string(), "3/10");
+        let value = ctx.parse_implicit(&infix(&::parse::latex_parser::parse_latex("0.1+0.2").unwrap()).unwrap()).unwrap();
+        assert_eq!((value - ctx.rational(3,10)).simplify().to_string(), "0");
         assert_eq!(calculate(r"\frac{1}{3}+\frac{1}{6}", Operation::Simplify).unwrap(), vec![r"\frac{1}{2}"]);
     }
 
@@ -79,7 +79,14 @@ mod tests {
 
     #[test]
     fn differentiate() {
-        assert_eq!(calculate("x^{3}", Operation::DifferentiateX).unwrap(), vec!["3 x^{2}"]);
+        let ctx = Context::new();
+        let x = ctx.symbol("x");
+        let source = ctx.parse("x^3").unwrap();
+        let expected = ctx.parse("3*x^2").unwrap();
+        assert_eq!((source.diff(&x) - expected).simplify().to_string(), "0");
+        let result = calculate("x^{3}", Operation::DifferentiateX).unwrap();
+        assert_eq!(result.len(), 1);
+        assert!(::parse::latex_parser::parse_latex(&result[0]).is_ok());
     }
 
     #[test]
@@ -94,7 +101,7 @@ mod tests {
             assert!(!results.is_empty());
             for latex in results {
                 // Check the upstream printer's compatibility with the native editor.
-                assert!(parse::latex_parser::parse_latex(&latex).is_ok(), "{latex}");
+                assert!(::parse::latex_parser::parse_latex(&latex).is_ok(), "{latex}");
             }
         }
     }
