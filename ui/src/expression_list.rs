@@ -4706,6 +4706,42 @@ fn convert_to_state_expression(id: String, e: &Expression) -> state::ExpressionI
     }
 }
 
+#[cfg(test)]
+mod local_worksheet_tests {
+    use super::*;
+
+    #[test]
+    fn worksheet_round_trip_preserves_math_and_preferences() {
+        let mut original = ExpressionList::new();
+        original.expressions[ExpressionId(0)].set_latex(
+            &parse_latex(r"\frac{1}{3}+\sqrt{72}").unwrap()
+        );
+        original.exact_results = false;
+        original.degree_mode = true;
+        original.stored_answer = Some(r"\frac{2}{7}".into());
+
+        let saved = original.session_json().unwrap();
+        let mut restored = ExpressionList::new();
+        restored.restore_session(&saved).unwrap();
+        assert_eq!(
+            restored.expressions[ExpressionId(0)].field.to_latex(),
+            original.expressions[ExpressionId(0)].field.to_latex()
+        );
+        assert!(!restored.exact_results());
+        assert!(restored.degree_mode());
+        assert_eq!(restored.stored_answer, original.stored_answer);
+        assert!(restored.expressions.last().unwrap().field.is_empty());
+    }
+
+    #[test]
+    fn invalid_worksheet_does_not_replace_current_calculations() {
+        let mut list = ExpressionList::new();
+        list.expressions[ExpressionId(0)].set_latex(&parse_latex("42").unwrap());
+        assert!(list.restore_session("invalid").is_err());
+        assert_eq!(list.expressions[ExpressionId(0)].field.to_latex().as_slice().to_string(), "42");
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct LocalWorksheet {
     version: u32,
