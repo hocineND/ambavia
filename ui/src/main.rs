@@ -171,7 +171,7 @@ impl App {
             event_loop
                 .create_window(
                     WindowAttributes::default()
-                        .with_title("Ambavia")
+                        .with_title("NovaCalc — Calculator (F2: Graphing)")
                         .with_theme(Some(winit::window::Theme::Light)),
                 )
                 .unwrap(),
@@ -249,6 +249,11 @@ impl App {
     fn update_main_thing(&mut self, event: &Event, bounds: Bounds) {
         let response = self.main_thing.update(&self.context, event, bounds);
         self.request_redraw |= response.requested_redraw;
+        self.window.set_title(if self.main_thing.graph_visible {
+            "NovaCalc — Graphing (F2: Calculator)"
+        } else {
+            "NovaCalc — Calculator (F2: Graphing)"
+        });
 
         if matches!(event, Event::CursorMoved { .. }) {
             self.window.set_cursor_visible(true);
@@ -360,6 +365,7 @@ const RESIZER_WIDTH: f64 = 25.0;
 const MIN_EXPRESSION_LIST_WIDTH: f64 = 320.0;
 
 struct MainThing {
+    graph_visible: bool,
     raw_resizer_size: f64,
     clamped_resizer_size: f64,
     dragging: Option<f64>,
@@ -371,6 +377,7 @@ struct MainThing {
 impl MainThing {
     fn new(graphics: &AppGraphics) -> MainThing {
         MainThing {
+            graph_visible: false,
             raw_resizer_size: f64::NAN,
             clamped_resizer_size: 0.0,
             dragging: None,
@@ -382,6 +389,32 @@ impl MainThing {
 
     fn update(&mut self, ctx: &Context, event: &Event, bounds: Bounds) -> Response {
         let mut response = Response::default();
+
+        if let Event::KeyboardInput(key) = event
+            && key.state == ElementState::Pressed
+            && !key.repeat
+            && key.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::F2)
+        {
+            self.graph_visible = !self.graph_visible;
+            self.dragging = None;
+            response.consume_event();
+            response.request_redraw();
+            return response;
+        }
+
+        if !self.graph_visible {
+            response = response.or_else(|| self.expression_list.update_popup(ctx, event, bounds));
+            return response.or_else(|| {
+                let (r, geometry, graph_state) = self.expression_list.update(ctx, event, bounds);
+                if let Some((geometry, vm_vars)) = geometry {
+                    self.graph_paper.set_geometry(geometry, vm_vars);
+                }
+                if let Some(graph_state) = graph_state {
+                    self.graph_paper.set_graph_state(graph_state);
+                }
+                r
+            });
+        }
 
         if let Event::CursorMoved { .. } = event
             && let Some(offset) = self.dragging
@@ -509,7 +542,11 @@ impl MainThing {
             ..Default::default()
         });
 
-        let x = ctx.round(bounds.left() + self.clamped_resizer_size);
+        let x = if self.graph_visible {
+            ctx.round(bounds.left() + self.clamped_resizer_size)
+        } else {
+            bounds.right()
+        };
         let left = Bounds {
             pos: bounds.pos,
             size: dvec2(x - bounds.left(), bounds.size.y),
@@ -520,8 +557,9 @@ impl MainThing {
         };
         // Render graph paper first because it does a fullscreen MSAA resolve
         // which would otherwise overwrite the expression list
-        self.graph_paper
-            .render(ctx, graphics, view, &mut encoder, right);
+        if self.graph_visible {
+            self.graph_paper.render(ctx, graphics, view, &mut encoder, right);
+        }
 
         let mut indices = vec![];
         let mut vertices = vec![];
@@ -529,7 +567,9 @@ impl MainThing {
             quad.into_triangles(ctx, &mut vertices, &mut indices);
         };
 
-        self.graph_paper.render_buttons(ctx, right, draw_quad);
+        if self.graph_visible {
+            self.graph_paper.render_buttons(ctx, right, draw_quad);
+        }
         self.expression_list.render(ctx, left, draw_quad);
         self.expression_list.render_popup(ctx, left, draw_quad);
         self.quad_renderer
