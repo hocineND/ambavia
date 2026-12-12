@@ -4706,7 +4706,60 @@ fn convert_to_state_expression(id: String, e: &Expression) -> state::ExpressionI
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LocalWorksheet {
+    version: u32,
+    expressions: Vec<state::ExpressionItem>,
+    exact_results: bool,
+    degree_mode: bool,
+    stored_answer: Option<String>,
+}
+
 impl ExpressionList {
+    pub fn session_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&LocalWorksheet {
+            version: 1,
+            expressions: self.expressions.iter()
+                .filter(|e| !e.field.is_empty())
+                .map(|e| convert_to_state_expression(e.id.to_string(), e))
+                .collect(),
+            exact_results: self.exact_results,
+            degree_mode: self.degree_mode,
+            stored_answer: self.stored_answer.clone(),
+        })
+    }
+
+    pub fn restore_session(&mut self, json: &str) -> Result<(), String> {
+        let saved: LocalWorksheet = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if saved.version != 1 {
+            return Err(format!("Unsupported worksheet version {}", saved.version));
+        }
+        // Build the full replacement before changing the current worksheet.
+        let mut restored: Vec<Expression> = saved.expressions.into_iter()
+            .map(convert_from_state_expression)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| "Worksheet contains an unsupported expression".to_string())?;
+        for (i, expression) in restored.iter_mut().enumerate() {
+            expression.id = i as u64;
+            // Do not start animating a slider just because the application reopened.
+            expression.slider.is_playing = false;
+        }
+        self.next_id = restored.len() as u64;
+        self.expressions = restored.into_iter().collect();
+        while self.expressions.len() < 2 || !self.expressions.last().unwrap().field.is_empty() {
+            let expression = self.new_expression();
+            self.expressions.push(expression);
+        }
+        self.exact_results = saved.exact_results;
+        self.degree_mode = saved.degree_mode;
+        self.stored_answer = saved.stored_answer;
+        self.scroll = 0.0;
+        self.dragged_expression = None;
+        self.expressions_changed = true;
+        self.redraw_geometry = true;
+        Ok(())
+    }
+
     pub fn new() -> Self {
         let expressions = [];
         let mut next_id = 0;
