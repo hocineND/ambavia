@@ -389,6 +389,7 @@ fn keypad_keys(algebra: bool, second: bool) -> Vec<PadKey> {
         ("4","4",None), ("5","5",None), ("6","6",None), ("*",r"\times",None), ("/",r"\div",None),
         ("1","1",None), ("2","2",None), ("3","3",None), ("+","+",None), ("-","-",None),
         ("0","0",None), (".",".",None), ("(","(",None), (")",")",None), ("EXE","EXE",None),
+        ("Ans","Ans",None), ("e","e",None), ("!","!",None), (",",",",None), ("=","=",None),
     ]);
     keys
 }
@@ -439,7 +440,7 @@ impl MainThing {
     fn panels(&self, bounds: Bounds) -> (Bounds, Bounds, Bounds) {
         let header_height = bounds.size.y.min(38.0).max(0.0);
         let pad_height = if self.keypad_visible && !self.graph_visible && bounds.size.y >= 260.0 {
-            (bounds.size.y * 0.48).min(300.0)
+            (bounds.size.y * 0.52).min(350.0)
         } else { 0.0 };
         let header = Bounds { pos: bounds.pos, size: dvec2(bounds.size.x, header_height) };
         let workspace = Bounds { pos: bounds.pos + dvec2(0.0, header_height), size: dvec2(bounds.size.x, (bounds.size.y - header_height - pad_height).max(0.0)) };
@@ -451,9 +452,9 @@ impl MainThing {
         let mut response = Response::default();
         let (header, workspace, pad) = self.panels(bounds);
         let hit = if header.contains(ctx.cursor) {
-            (0..5).find(|&i| pad_button(header,i,5,1).contains(ctx.cursor))
+            (0..6).find(|&i| pad_button(header,i,6,1).contains(ctx.cursor))
         } else if pad.contains(ctx.cursor) {
-            (0..30).find(|&i| pad_button(pad,i,5,6).contains(ctx.cursor)).map(|i| i + 5)
+            (0..35).find(|&i| pad_button(pad,i,5,7).contains(ctx.cursor)).map(|i| i + 6)
         } else { None };
         if let Event::MouseInput(ElementState::Pressed, MouseButton::Left) = event
             && (header.contains(ctx.cursor) || pad.contains(ctx.cursor))
@@ -473,9 +474,13 @@ impl MainThing {
                     2 => { self.algebra_keypad = !self.algebra_keypad; self.second_keypad = false; },
                     3 => self.expression_list.toggle_exact_results(),
                     4 => { self.second_keypad = !self.second_keypad; self.algebra_keypad = false; },
+                    5 => {
+                        self.expression_list.toggle_degree_mode();
+                        self.graph_paper.set_degree_mode(self.expression_list.degree_mode());
+                    },
                     i => {
                         let keys = keypad_keys(self.algebra_keypad, self.second_keypad);
-                        let (_, action, enter) = &keys[i - 5];
+                        let (_, action, enter) = &keys[i - 6];
                         self.expression_list.keypad_action(action, enter.clone());
                     }
                 }
@@ -679,12 +684,13 @@ impl MainThing {
             if self.algebra_keypad { "Algebra" } else { "Scientific" },
             if self.expression_list.exact_results() { "Exact" } else { "Decimal" },
             if self.second_keypad { "2nd ON" } else { "2nd" },
+            if self.expression_list.degree_mode() { "DEG" } else { "RAD" },
         ].into_iter().enumerate() {
-            draw_pad_button(ctx, pad_button(header,i,5,1), label, self.keypad_pressed == Some(i), draw_quad);
+            draw_pad_button(ctx, pad_button(header,i,6,1), label, self.keypad_pressed == Some(i), draw_quad);
         }
         if !pad.is_empty() {
             for (i,(label,_,_)) in keypad_keys(self.algebra_keypad, self.second_keypad).into_iter().enumerate() {
-                draw_pad_button(ctx, pad_button(pad,i,5,6), label, self.keypad_pressed == Some(i+5), draw_quad);
+                draw_pad_button(ctx, pad_button(pad,i,5,7), label, self.keypad_pressed == Some(i+6), draw_quad);
             }
         }
         self.expression_list.render_popup(ctx, left, draw_quad);
