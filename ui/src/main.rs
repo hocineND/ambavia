@@ -29,6 +29,54 @@ use crate::{
     utility::AsGlam,
 };
 
+const MAX_WORKSHEET_BYTES: usize = 4 * 1024 * 1024;
+
+fn local_worksheet_path() -> Option<std::path::PathBuf> {
+    let root = if cfg!(target_os = "windows") {
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share")))
+    }?;
+    Some(root.join("NovaCalc").join("worksheet.json"))
+}
+
+fn read_local_worksheet(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take((MAX_WORKSHEET_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_WORKSHEET_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Worksheet exceeds size limit"));
+    }
+    String::from_utf8(bytes).map(Some).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData,e))
+}
+
+fn save_local_worksheet(path: &std::path::Path, json: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if json.len() > MAX_WORKSHEET_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Worksheet exceeds size limit"));
+    }
+    let directory = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing worksheet directory"))?;
+    std::fs::create_dir_all(directory)?;
+    let temp = directory.join(format!("worksheet-{}.tmp",std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp,path)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temp); }
+    result
+}
+
 fn main() -> Result<(), winit::error::EventLoopError> {
     struct AppRaw(Option<App>);
 
@@ -104,6 +152,7 @@ struct App {
     window: Arc<Window>,
     graphics: AppGraphics,
     main_thing: MainThing,
+    session_path: Option<std::path::PathBuf>,
     context: Context,
     start_time: Instant,
     frame_time_tracker: FrameTimeTracker,
@@ -179,7 +228,24 @@ impl App {
 
         let graphics = AppGraphics::new(&window);
 
-        let main_thing = MainThing::new(&graphics);
+        let mut main_thing = MainThing::new(&graphics);
+        let mut session_path = local_worksheet_path();
+        if let Some(path) = session_path.as_ref() {
+            match read_local_worksheet(path) {
+                Ok(Some(json)) => {
+                    if let Err(e) = main_thing.expression_list.restore_session(&json) {
+                        eprintln!("Could not restore local worksheet: {e}; original file preserved.");
+                        session_path = None;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("Could not read local worksheet: {e}; original file preserved.");
+                    session_path = None;
+                }
+            }
+        }
+        main_thing.graph_paper.set_degree_mode(main_thing.expression_list.degree_mode());
         let context = Context::new(&window);
         App {
             events: vec![],
@@ -188,6 +254,7 @@ impl App {
             window,
             context,
             main_thing,
+            session_path,
             graphics,
             start_time: Instant::now(),
             frame_time_tracker: FrameTimeTracker::new(Duration::from_secs_f64(1.0)),
@@ -343,7 +410,19 @@ impl App {
                     }
                 }
             }
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if let Some(path) = &self.session_path {
+                    match self.main_thing.expression_list.session_json() {
+                        Ok(json) => {
+                            if let Err(e) = save_local_worksheet(path, &json) {
+                                eprintln!("Could not save local worksheet: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("Could not serialize local worksheet: {e}"),
+                    }
+                }
+                event_loop.exit();
+            }
             _ => {}
         };
 
