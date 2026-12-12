@@ -4582,7 +4582,7 @@ impl ExpressionList {
 
     pub fn keypad_action(&mut self, action: &str, enter: Option<crate::math_field::NodeField>) {
         let focused = self.expressions.iter_enumerated()
-            .find_map(|(i,e)| e.field.has_focus().then_some(i));
+            .find_map(|(i,e)| (e.field.has_focus() || e.slider.fake_field.has_focus()).then_some(i));
         let target = focused.unwrap_or_else(|| {
             self.expressions.iter_enumerated()
                 .find_map(|(i,e)| e.field.is_empty().then_some(i))
@@ -4600,12 +4600,20 @@ impl ExpressionList {
                 self.expressions[target + 1.into()].focus();
             }
             "AC" => {
+                e.unfocus();
                 e.set_latex(&[]);
-                e.field.unfocus();
-                e.field.focus();
+                e.slider.fake_field = e.field.clone();
+                e.focus();
             }
-            "DEL" => e.field.keypad_delete(),
-            _ => { e.field.keypad_insert(action, enter); }
+            _ => {
+                let field = if matches!(e.output.ui, OutputUi::Slider(_)) {
+                    &mut e.slider.fake_field
+                } else {
+                    &mut e.field
+                };
+                if action == "DEL" { field.keypad_delete(); }
+                else { field.keypad_insert(action, enter); }
+            }
         }
         self.expressions_changed = true;
     }
