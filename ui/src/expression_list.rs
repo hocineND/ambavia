@@ -1933,7 +1933,7 @@ fn exact_literal_nodes<'a>(input: &[latex_tree::Node<'a>]) -> Option<Vec<latex_t
             DelimitedGroup { left, right, inner } => DelimitedGroup { left: *left, right: *right, inner: exact_literal_nodes(inner)? },
             SubSup { sub: None, sup: Some(sup) } => SubSup { sub: None, sup: Some(exact_literal_nodes(sup)?) },
             Char(c) if matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | ' ') => Char(*c),
-            CtrlSeq("times" | "cdot" | "div") => input[i].clone(),
+            CtrlSeq("times" | "cdot" | "div" | "pi" | "sin" | "cos" | "tan") => input[i].clone(),
             _ => return None,
         });
         i += 1;
@@ -1982,6 +1982,98 @@ fn append_radical(nodes: &mut Vec<latex_tree::Node>, coefficient: i128, radicand
     else { nodes.push(Node::Frac { num: numerator, den: denominator.to_string().chars().map(C).collect() }); }
 }
 
+// Track rational multiples of pi structurally, never by approximating floats.
+fn pi_coefficient(expr: &ast::Expression) -> Option<(i128,i128)> {
+    use parse::op::OpName::*;
+    fn reduce(mut n:i128, mut d:i128)->Option<(i128,i128)> {
+        if d == 0 { return None; }
+        if d < 0 { n=n.checked_neg()?; d=d.checked_neg()?; }
+        let (mut a,mut b)=(n.checked_abs()?,d);
+        while b != 0 { (a,b)=(b,a%b); }
+        Some((n/a,d/a))
+    }
+    match expr {
+        ast::Expression::Identifier(name) if name=="pi" => Some((1,1)),
+        ast::Expression::Op {operation,args} => match (operation,args.as_slice()) {
+            (Neg,[a]) => { let (n,d)=pi_coefficient(a)?; Some((n.checked_neg()?,d)) }
+            (Add|Sub,[a,b]) => {
+                let (n,d)=pi_coefficient(a)?;
+                let (p,q)=pi_coefficient(b)?;
+                let (left,right)=(n.checked_mul(q)?,p.checked_mul(d)?);
+                reduce(if *operation==Add {left.checked_add(right)?} else {left.checked_sub(right)?},d.checked_mul(q)?)
+            }
+            (Mul|Dot|Cross,[a,b]) => {
+                let ((n,d),(p,q))=pi_coefficient(a).zip(exact_fraction(b))
+                    .or_else(||pi_coefficient(b).zip(exact_fraction(a)))?;
+                reduce(n.checked_mul(p)?,d.checked_mul(q)?)
+            }
+            (Div,[a,b]) => {
+                let (n,d)=pi_coefficient(a)?;
+                let (p,q)=exact_fraction(b)?;
+                reduce(n.checked_mul(q)?,d.checked_mul(p)?)
+            }
+            _=>None,
+        },
+        _=>None,
+    }
+}
+
+fn append_pi(nodes:&mut Vec<latex_tree::Node>,n:i128,d:i128) {
+    use latex_tree::Node::{self,Char as C};
+    if n==0 { nodes.push(C('0')); return; }
+    if n<0 { nodes.push(C('-')); }
+    let mut num=Vec::new();
+    if n.unsigned_abs()!=1 {num.extend(n.unsigned_abs().to_string().chars().map(C));}
+    num.push(Node::CtrlSeq("pi"));
+    if d==1 { nodes.extend(num); }
+    else {nodes.push(Node::Frac{num,den:d.to_string().chars().map(C).collect()});}
+}
+
+// Returns coefficient, square-free radicand and denominator for common angles.
+fn exact_trig(expr:&ast::Expression,degree_mode:bool)->Option<(i128,i128,i128)> {
+    let (name,arg)=match expr {
+        ast::Expression::Call{callee,args} | ast::Expression::CallOrMultiply{callee,args} => {
+            let [arg]=args.as_slice() else{return None;};
+            (callee.as_str(),arg)
+        }
+        _=>return None,
+    };
+    let (n,d)=if degree_mode {exact_fraction(arg)?} else if exact_fraction(arg)==Some((0,1)) {(0,1)} else {pi_coefficient(arg)?};
+    let (n,d)=if degree_mode {(n,d.checked_mul(15)?)} else {(n.checked_mul(12)?,d)};
+    if n%d!=0{return None;}
+    let k=(n/d).rem_euclid(24);
+    fn sine(k:i128)->Option<(i128,i128,i128)> {
+        let k=k.rem_euclid(24);
+        let sign=if k>12 {-1}else{1};
+        let k=k%12;
+        let k=k.min(12-k);
+        Some(match k {0=>(0,1,1),2=>(sign,1,2),3=>(sign,2,2),4=>(sign,3,2),6=>(sign,1,1),_=>return None})
+    }
+    match name {
+        "sin"=>sine(k),
+        "cos"=>sine(k+6),
+        "tan"=>{
+            let k=k%12;
+            let sign=if k>6 {-1}else{1};
+            Some(match k.min(12-k) {0=>(0,1,1),2=>(sign,3,3),3=>(sign,1,1),4=>(sign,3,1),_=>return None})
+        }
+        _=>None,
+    }
+}
+
+fn exact_symbolic_nodes(input:&[latex_tree::Node],degree_mode:bool)->Option<Vec<latex_tree::Node<'static>>> {
+    let normalized=exact_literal_nodes(input)?;
+    let expr=parse_standalone_expression(&normalized).ok()?;
+    let mut nodes=Vec::new();
+    if let Some((n,d))=pi_coefficient(&expr) {
+        append_pi(&mut nodes,n,d);
+    } else if let Some((n,r,d))=exact_trig(&expr,degree_mode) {
+        if n<0 {nodes.push(latex_tree::Node::Char('-'));}
+        append_radical(&mut nodes,n.abs(),r,d);
+    } else {return None;}
+    Some(nodes)
+}
+
 fn append_exact_fraction(nodes: &mut Vec<latex_tree::Node>, n: i128, d: i128) {
     use latex_tree::Node::{self, Char as C};
     if d == 1 {
@@ -2021,6 +2113,17 @@ mod exact_fraction_tests {
         assert_eq!(root(r"\sqrt{-4}"), None);
         let latex = parse_latex(r"2+\sqrt{\frac{9}{4}}").unwrap();
         assert_eq!(exact_from_input(&latex), Some((7,2)));
+    }
+    #[test]
+    fn exact_angles_and_pi() {
+        let eval=|s:&str,deg| exact_symbolic_nodes(&parse_latex(s).unwrap(),deg).map(|n|n.as_slice().to_string());
+        assert_eq!(eval(r"\sin(30)",true),Some(r"\frac{1}{2}".into()));
+        assert_eq!(eval(r"\cos(45)",true),Some(r"\frac{\sqrt{2}}{2}".into()));
+        assert_eq!(eval(r"\sin(\frac{\pi}{6})",false),Some(r"\frac{1}{2}".into()));
+        assert_eq!(eval(r"\tan(135)",true),Some("-1".into()));
+        assert_eq!(eval(r"\frac{\pi}{3}+\frac{\pi}{6}",false),Some(r"\frac{\pi }{2}".into()));
+        assert_eq!(eval(r"\sin(30)",false),None);
+        assert_eq!(eval(r"\sin(31)",true),None);
     }
     #[test]
     fn rational_arithmetic() {
@@ -5816,6 +5919,10 @@ impl ExpressionList {
                                                 append_exact_fraction(&mut answer_nodes,n,d);
                                             } else if let Some((c,r,d)) = radical {
                                                 append_radical(&mut answer_nodes,c,r,d);
+                                            } else if matches!(&expression.ast, Some(Ok(ast::Statement::Expression(_))))
+                                                && let Some(symbolic) = exact_symbolic_nodes(&expression.field.to_latex(), self.degree_mode)
+                                            {
+                                                answer_nodes.extend(symbolic);
                                             } else {
                                                 number_to_latex(&mut answer_nodes,value);
                                             }
