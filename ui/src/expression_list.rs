@@ -1857,6 +1857,76 @@ fn number_to_latex(nodes: &mut Vec<latex_tree::Node>, mut x: f64) {
     }
 }
 
+// Exact arithmetic for expressions made solely of small integer literals.
+// Never infer a fraction from a floating-point result.
+fn exact_fraction(expr: &ast::Expression) -> Option<(i128, i128)> {
+    use parse::op::OpName::*;
+    fn reduce(mut n: i128, mut d: i128) -> Option<(i128, i128)> {
+        if d == 0 { return None; }
+        if d < 0 { n = n.checked_neg()?; d = d.checked_neg()?; }
+        let (mut a, mut b) = (n.checked_abs()?, d);
+        while b != 0 { (a, b) = (b, a % b); }
+        Some((n / a, d / a))
+    }
+    match expr {
+        ast::Expression::Number(x) if x.is_finite() && x.fract() == 0.0 && x.abs() < 1_000_000_000_000.0 => Some((*x as i128, 1)),
+        ast::Expression::Op { operation, args } => match (operation, args.as_slice()) {
+            (Neg, [a]) => { let (n,d) = exact_fraction(a)?; Some((n.checked_neg()?,d)) }
+            (Add | Sub | Mul | Div | Pow, [a,b]) => {
+                let (n,d) = exact_fraction(a)?;
+                let (p,q) = exact_fraction(b)?;
+                match operation {
+                    Add => reduce(n.checked_mul(q)?.checked_add(p.checked_mul(d)?)?, d.checked_mul(q)?),
+                    Sub => reduce(n.checked_mul(q)?.checked_sub(p.checked_mul(d)?)?, d.checked_mul(q)?),
+                    Mul => reduce(n.checked_mul(p)?, d.checked_mul(q)?),
+                    Div => reduce(n.checked_mul(q)?, d.checked_mul(p)?),
+                    Pow if q == 1 && (-32..=32).contains(&p) && !(n == 0 && p <= 0) => {
+                        let exp = p.unsigned_abs() as u32;
+                        let (a,b) = (n.checked_pow(exp)?, d.checked_pow(exp)?);
+                        if p < 0 { reduce(b,a) } else { reduce(a,b) }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn append_exact_fraction(nodes: &mut Vec<latex_tree::Node>, n: i128, d: i128) {
+    use latex_tree::Node::{self, Char as C};
+    if d == 1 {
+        nodes.extend(n.to_string().chars().map(C));
+    } else {
+        if n < 0 { nodes.push(C('-')); }
+        nodes.push(Node::Frac {
+            num: n.unsigned_abs().to_string().chars().map(C).collect(),
+            den: d.to_string().chars().map(C).collect(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod exact_fraction_tests {
+    use super::*;
+    use parse::op::OpName;
+    fn n(x: f64) -> ast::Expression { ast::Expression::Number(x) }
+    fn op(operation: OpName, a: ast::Expression, b: ast::Expression) -> ast::Expression {
+        ast::Expression::Op { operation, args: vec![a,b] }
+    }
+    #[test]
+    fn rational_arithmetic() {
+        use OpName::*;
+        assert_eq!(exact_fraction(&op(Add,op(Div,n(1.),n(3.)),op(Div,n(1.),n(6.)))),Some((1,2)));
+        assert_eq!(exact_fraction(&op(Div,n(2.),n(-4.))),Some((-1,2)));
+        assert_eq!(exact_fraction(&op(Pow,n(2.),n(-3.))),Some((1,8)));
+        assert_eq!(exact_fraction(&op(Div,n(1.),n(0.))),None);
+        assert_eq!(exact_fraction(&n(0.1)),None);
+        assert_eq!(exact_fraction(&op(Pow,n(999999999999.),n(32.))),None);
+    }
+}
+
 fn color_to_latex(nodes: &mut Vec<latex_tree::Node>, r: f64, g: f64, b: f64) {
     use latex_tree::Node::Char as C;
     // Not using DelimitedGroup because that increases the height compared to Char('(')
@@ -5558,7 +5628,16 @@ impl ExpressionList {
                                     let v = var_indices[&id];
                                     match ty {
                                         Type::Number => {
-                                            number_to_latex(&mut nodes, vm.vars[v].clone().number())
+                                            let value = vm.vars[v].clone().number();
+                                            let exact = match &expression.ast {
+                                                Some(Ok(ast::Statement::Expression(expr))) => exact_fraction(expr),
+                                                _ => None,
+                                            };
+                                            if let Some((n,d)) = exact {
+                                                append_exact_fraction(&mut nodes,n,d);
+                                            } else {
+                                                number_to_latex(&mut nodes,value);
+                                            }
                                         }
                                         Type::NumberList => {
                                             let a = vm.vars[v].clone().list();
